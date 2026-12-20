@@ -837,6 +837,34 @@
     if(!email)return false;
     return (b.items||[]).some(item=>sameEmail(bookingItemOwnerEmail(item),email));
   }
+  // Bookings that mix linens from more than one admin: each admin approves their own part.
+  function bookingOwnerEmails(b){
+    const out=[]; (b&&b.items||[]).forEach(it=>{ const e=normalizeAdminEmail(bookingItemOwnerEmail(it)); if(e&&!out.includes(e))out.push(e); });
+    return out;
+  }
+  function approvalMap(b){
+    const out={};
+    if(b&&b.approvedBy&&typeof b.approvedBy==="object"&&!Array.isArray(b.approvedBy)){
+      Object.keys(b.approvedBy).forEach(k=>{ if(b.approvedBy[k])out[normalizeAdminEmail(k)]=b.approvedBy[k]; });
+    } else if(b&&b.status==="approved"){
+      bookingOwnerEmails(b).forEach(e=>out[e]=b.approvedAt||new Date().toISOString());
+    }
+    return out;
+  }
+  function approvedByOwner(b,email){ return b&&b.status==="approved"&&!!approvalMap(b)[normalizeAdminEmail(email)]; }
+  function approvedByMe(b){ return approvedByOwner(b,currentAdminEmail()); }
+  function needsMyApproval(b){
+    if(!b||!bookingOwnedByCurrentAdmin(b))return false;
+    return b.status==="pending"||(b.status==="approved"&&!approvedByMe(b));
+  }
+  function approvalSplitHtml(b){
+    const owners=bookingOwnerEmails(b); if(owners.length<2||b.status==="declined"||b.status==="cancelled")return "";
+    const me=currentAdminEmail();
+    return '<div class="bk-stamps">👥 Shared booking: '+owners.map(e=>{
+      const who=sameEmail(e,me)?"You":esc(String(ownerLabel(e)).split(" ")[0]);
+      return approvedByOwner(b,e)?(who+' ✅ confirmed'):(who+' ⏳ '+(sameEmail(e,me)?'need to confirm':'waiting'));
+    }).join(' · ')+'</div>';
+  }
   function requestDatePassed(b){ const start=b&&(b.pickup||b.start); return !!b&&b.status==="pending"&&!!start&&parseISO(start)<today(); }
   function adminBookings(){return bookings.filter(b=>bookingOwnedByCurrentAdmin(b)&&!requestDatePassed(b));}
   function ownerLabel(email){
@@ -860,11 +888,17 @@
   function daysInc(a,b){return Math.round((parseISO(b)-parseISO(a))/864e5)+1;}
   function fmt(s){return parseISO(s).toLocaleDateString("en-GB",{day:"numeric",month:"short",year:"numeric"});}
   function fmtStamp(s){const d=new Date(s);return isNaN(d)?"":d.toLocaleDateString("en-GB",{day:"numeric",month:"short",year:"numeric"})+", "+d.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit"});}
-  function markApproved(b){ if(b.status!=="approved") b.approvedAt=new Date().toISOString(); b.status="approved"; }
+  function markApproved(b){
+    const me=currentAdminEmail(), map=approvalMap(b);
+    if(me&&!map[me]) map[me]=new Date().toISOString();
+    b.approvedBy=map;
+    if(b.status!=="approved") b.approvedAt=new Date().toISOString();
+    b.status="approved";
+  }
   function bookingDatesHtml(b){
     const req=b.created?fmtStamp(b.created):"", appr=b.approvedAt?fmtStamp(b.approvedAt):"";
-    if(!req&&!appr)return "";
-    return '<div class="bk-stamps">'+(req?'🕒 Requested <b>'+req+'</b>':'')+(req&&appr?' · ':'')+(appr?'✅ Approved <b>'+appr+'</b>':'')+'</div>';
+    if(!req&&!appr)return approvalSplitHtml(b);
+    return '<div class="bk-stamps">'+(req?'🕒 Requested <b>'+req+'</b>':'')+(req&&appr?' · ':'')+(appr?'✅ Approved <b>'+appr+'</b>':'')+'</div>'+approvalSplitHtml(b);
   }
   function fmtShort(s){return parseISO(s).toLocaleDateString("en-GB",{day:"numeric",month:"short"});}
 
@@ -1298,13 +1332,13 @@
   }
   function reservedOn(itemId,dayISO){
     let n=0; const dd=parseISO(dayISO);
-    for(const b of bookings){ if(b.status!=="approved")continue; const it=b.items.find(x=>x.id===itemId); if(!it)continue;
+    for(const b of bookings){ if(b.status!=="approved")continue; const it=b.items.find(x=>x.id===itemId); if(!it||!approvedByOwner(b,bookingItemOwnerEmail(it)))continue;
       const w=loanWindow(b); if(parseISO(w[0])<=dd && parseISO(w[1])>=dd) n+=it.qty; }
     return n;
   }
   function reservedOnExcept(itemId,dayISO,excludeId){
     let n=0; const dd=parseISO(dayISO);
-    for(const b of bookings){ if(b.id===excludeId||b.status!=="approved")continue; const it=b.items.find(x=>x.id===itemId); if(!it)continue;
+    for(const b of bookings){ if(b.id===excludeId||b.status!=="approved")continue; const it=b.items.find(x=>x.id===itemId); if(!it||!approvedByOwner(b,bookingItemOwnerEmail(it)))continue;
       const w=loanWindow(b); if(parseISO(w[0])<=dd && parseISO(w[1])>=dd) n+=it.qty; }
     return n;
   }
@@ -1438,7 +1472,7 @@
   function bookingsOnDay(dISO){ const dd=parseISO(dISO);
     return adminBookings().filter(b=>{ if(b.status==="declined"||b.status==="cancelled")return false; const w=loanWindow(b); return parseISO(w[0])<=dd && parseISO(w[1])>=dd; }); }
   function bookingIsCompleted(b){ return b&&b.status==="approved"&&b.ret&&parseISO(b.ret)<today(); }
-  function bookingVisualStatus(b){ return bookingIsCompleted(b)?"completed":(b.status||"pending"); }
+  function bookingVisualStatus(b){ if(needsMyApproval(b))return "pending"; return bookingIsCompleted(b)?"completed":(b.status||"pending"); }
   function bookingBadgeClass(b){ const s=bookingVisualStatus(b); return s==="completed"?"c":(s==="approved"?"a":"p"); }
   function bookingItemNames(b){ return ownedBookingItems(b).map(i=>i.name).filter(Boolean); }
   function bookingBadgeText(b){
@@ -1538,7 +1572,7 @@
     bks.forEach(b=>{
       const acts=document.querySelector('.acts[data-id="'+b.id+'"]'); if(!acts)return;
       appendEmailBtn(acts,b);
-      if(b.status==="pending"){
+      if(needsMyApproval(b)){
         acts.append(mkbtn("Approve & edit booking","btn sm",()=>showApproveModal(b,dISO)));
         acts.append(mkbtn("View request email","btn ghost sm",()=>showEmailModal(b)));
         acts.append(mkbtn("Cancel","btn ghost sm",()=>cancelBooking(b.id)));
@@ -1740,7 +1774,8 @@
       const archived=await archiveClashingRequests(b);
       renderAdmin(); renderCalendar(); renderCatalog(); renderCart();
       closeModal();
-      toast("Approved "+b.id+" — customer confirmation requested"+(archived.length?". Archived clashing request"+(archived.length>1?"s":"")+": "+archived.map(p=>p.name||p.id).join(", "):""));
+      const waitingFor=bookingOwnerEmails(b).filter(e=>!approvedByOwner(b,e)).map(e=>String(ownerLabel(e)).split(" ")[0]);
+      toast("Approved "+b.id+" — customer confirmation requested"+(waitingFor.length?". Customer told "+waitingFor.join(" & ")+" will confirm their linens separately":"")+(archived.length?". Archived clashing request"+(archived.length>1?"s":"")+": "+archived.map(p=>p.name||p.id).join(", "):""));
     };
     openModal();
   }
@@ -2100,7 +2135,7 @@
   /* ============ Admin ============ */
   function renderStats(){
     const mine=adminBookings();
-    const pend=mine.filter(b=>b.status==="pending").length, appr=mine.filter(b=>b.status==="approved").length;
+    const pend=mine.filter(needsMyApproval).length, appr=mine.filter(b=>b.status==="approved"&&approvedByMe(b)).length;
     const todayISO=iso(today());
     let pieces=0; mine.filter(b=>{
       if(b.status!=="approved")return false;
@@ -2179,7 +2214,7 @@
   function renderPendingCalendarList(){
     const wrap=document.getElementById("pendingUnderCalendar"); if(!wrap)return;
     renderChangeRequestList(wrap);
-    const list=[...adminBookings()].filter(b=>b.status==="pending").sort((a,b)=>{
+    const list=[...adminBookings()].filter(needsMyApproval).sort((a,b)=>{
       const ad=parseISO(a.pickup||a.start||iso(today())), bd=parseISO(b.pickup||b.start||iso(today()));
       return ad-bd || new Date(a.created||0)-new Date(b.created||0);
     });
@@ -2240,7 +2275,7 @@
         +'<div class="items">'+ownedBookingItems(b).map(i=>'<span class="tag">'+i.qty+'× '+i.name+'</span>').join("")+'</div><div class="acts"></div>';
       const acts=el.querySelector(".acts");
       appendEmailBtn(acts,b);
-      if(b.status==="pending"){
+      if(needsMyApproval(b)){
         acts.append(mkbtn("Approve & edit booking","btn sm",()=>showApproveModal(b,iso(parseISO(b.start)))));
         acts.append(mkbtn("View request email","btn ghost sm",()=>showEmailModal(b)));
         acts.append(mkbtn("Cancel reservation","btn ghost sm",()=>cancelBooking(b.id)));

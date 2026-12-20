@@ -55,7 +55,7 @@ export default {
       if (request.method === "GET" && action === "ping") {
         return json({
           ok: true,
-          version: "2026-12-20-reply-to-admin",
+          version: "2026-12-20-mixed-bookings",
           origin: request.headers.get("Origin") || "",
           hasSettings: !!env.SETTINGS,
           hasFromEmail: !!env.FROM_EMAIL,
@@ -128,13 +128,15 @@ export default {
 
         const b = normalizeBooking(body.booking);
         if (!b || !b.id || !b.email) return json({ error: "bad booking" }, 400, cors);
+        delete b.approvedBy;
 
         await upsertBooking(env, b);
 
         const owners = await getOwners(env);
+        const adminNames = await getAdminNames(env);
         const emailErrors = await sendNewRequestEmails(env, b, body.approveUrl);
         try {
-          await sendEmail(env, b.email, "We received your tablecloth request", ackHtml(b, contactEmailsForBooking(b, owners)), contactEmailsForBooking(b, owners));
+          await sendEmail(env, b.email, "We received your tablecloth request", ackHtml(b, contactEmailsForBooking(b, owners), owners, adminNames), contactEmailsForBooking(b, owners));
         } catch (e) {
           emailErrors.push("customer confirmation: " + errorMessage(e));
           await queueEmailRetry(
@@ -142,7 +144,7 @@ export default {
             "customer-confirmation:" + b.id + ":" + normalizeEmail(b.email),
             b.email,
             "We received your tablecloth request",
-            ackHtml(b, contactEmailsForBooking(b, owners)),
+            ackHtml(b, contactEmailsForBooking(b, owners), owners, adminNames),
             errorMessage(e),
             contactEmailsForBooking(b, owners)
           );
@@ -164,11 +166,28 @@ export default {
           return json({ error: "not your tablecloths" }, 403, cors);
         }
 
+        const stored = (await getBookings(env)).find(x => x.id === b.id);
+        const approvedBy = mergedApprovals(stored, b, owners);
+        if (body.sendApproval) {
+          const now = new Date().toISOString();
+          if (body.adminCreate) {
+            for (const email of contactEmailsForBooking(b, owners)) if (!approvedBy[email]) approvedBy[email] = now;
+          } else {
+            approvedBy[normalizeEmail(admin.email)] = approvedBy[normalizeEmail(admin.email)] || now;
+          }
+        }
+        if (Object.keys(approvedBy).length) b.approvedBy = approvedBy;
+        else delete b.approvedBy;
+
         await upsertBooking(env, b);
 
         if (body.sendApproval && b.email) {
-          const contactEmails = contactEmailsForBooking(b, owners, admin.email);
-          await sendEmail(env, b.email, "Your tablecloth booking is approved", approvalHtml(b, contactEmails, collectionAddressesForBooking(b, owners, admin.email)), contactEmails);
+          const contactEmails = contactEmailsForBooking(b, owners);
+          const adminNames = await getAdminNames(env);
+          const subject = bookingFullyApproved(b, owners)
+            ? "Your tablecloth booking is approved"
+            : "Part of your tablecloth booking is approved";
+          await sendEmail(env, b.email, subject, approvalHtml(b, contactEmails, collectionAddressesForBooking(b, owners), owners, adminNames), contactEmails);
         }
 
         return json({ ok: true }, 200, cors);
@@ -357,6 +376,7 @@ async function sendDailyReminders(env, dateISO) {
     b.status === "approved" && b.status !== "cancelled" && b.status !== "declined"
   );
   const owners = await getOwners(env);
+  const adminNames = await getAdminNames(env);
   const adminDigest = new Map();
   let customerEmails = 0;
   const emailErrors = [];
@@ -378,7 +398,7 @@ async function sendDailyReminders(env, dateISO) {
     const customerKey = "REMINDER_SENT:" + dateISO + ":customer:" + b.id + ":" + events.join("-");
     if (!(await env.SETTINGS.get(customerKey))) {
       try {
-        await sendEmail(env, b.email, customerReminderSubject(events), customerReminderHtml(b, events, dateISO, contactEmailsForBooking(b, owners), collectionAddressesForBooking(b, owners)), contactEmailsForBooking(b, owners));
+        await sendEmail(env, b.email, customerReminderSubject(events), customerReminderHtml(b, events, dateISO, contactEmailsForBooking(b, owners), collectionAddressesForBooking(b, owners), owners, adminNames), contactEmailsForBooking(b, owners));
         await env.SETTINGS.put(customerKey, "1", { expirationTtl: 60 * 60 * 24 * 45 });
         customerEmails++;
       } catch (e) {
@@ -388,7 +408,7 @@ async function sendDailyReminders(env, dateISO) {
           "customer-reminder:" + customerKey,
           b.email,
           customerReminderSubject(events),
-          customerReminderHtml(b, events, dateISO, contactEmailsForBooking(b, owners), collectionAddressesForBooking(b, owners)),
+          customerReminderHtml(b, events, dateISO, contactEmailsForBooking(b, owners), collectionAddressesForBooking(b, owners), owners, adminNames),
           errorMessage(e),
           contactEmailsForBooking(b, owners)
         );
@@ -587,6 +607,75 @@ function collectionAddressesForBooking(b, owners, fallbackEmail) {
 function bookingBelongsToAdmin(b, adminEmail, owners) {
   const email = normalizeEmail(adminEmail);
   return (b.items || []).some(item => ownerEmailForItem(item, owners) === email);
+}
+
+function cleanApprovals(value) {
+  const out = {};
+  if (!value || typeof value !== "object" || Array.isArray(value)) return out;
+  for (const [email, when] of Object.entries(value)) {
+    const clean = normalizeEmail(email);
+    if (clean && when) out[clean] = String(when);
+  }
+  return out;
+}
+
+// Each admin approves their own linens. Older bookings approved before this
+// existed count as approved by everyone.
+function mergedApprovals(stored, incoming, owners) {
+  const out = {};
+  if (stored) {
+    if (stored.approvedBy && typeof stored.approvedBy === "object") {
+      Object.assign(out, cleanApprovals(stored.approvedBy));
+    } else if (stored.status === "approved") {
+      const when = String(stored.approvedAt || new Date().toISOString());
+      for (const email of contactEmailsForBooking(stored, owners)) out[email] = when;
+    }
+  }
+  for (const [email, when] of Object.entries(cleanApprovals(incoming && incoming.approvedBy))) {
+    if (!out[email]) out[email] = when;
+  }
+  return out;
+}
+
+function approvedForOwner(b, email) {
+  if (b && b.approvedBy && typeof b.approvedBy === "object" && !Array.isArray(b.approvedBy)) {
+    return !!cleanApprovals(b.approvedBy)[normalizeEmail(email)];
+  }
+  return !!b && b.status === "approved";
+}
+
+function ownerGroupsForBooking(b, owners) {
+  return [...groupItemsByOwner(b.items || [], owners).entries()].map(([email, items]) => ({
+    email,
+    items,
+    approved: approvedForOwner(b, email),
+  }));
+}
+
+function bookingFullyApproved(b, owners) {
+  return ownerGroupsForBooking(b, owners).every(g => g.approved);
+}
+
+async function getAdminNames(env) {
+  const names = {};
+  try {
+    for (const a of await getAdmins(env)) {
+      if (a && a.email) names[normalizeEmail(a.email)] = String(a.name || "").trim();
+    }
+  } catch {}
+  return names;
+}
+
+function adminFirstName(email, names) {
+  const clean = normalizeEmail(email);
+  const full = (names && names[clean]) ||
+    (clean === normalizeEmail(MIRI_ADMIN_EMAIL) ? "Miri Grossnass" : clean === normalizeEmail(MAIN_ADMIN_EMAIL) ? "Shifra Koppel" : clean);
+  return String(full).split(/\s+/)[0] || full;
+}
+
+function joinNames(list) {
+  if (list.length <= 1) return list.join("");
+  return list.slice(0, -1).join(", ") + " and " + list[list.length - 1];
 }
 
 async function getBookings(env) {
@@ -843,6 +932,7 @@ function publicBooking(b) {
     pickup: b.pickup,
     ret: b.ret,
     status: b.status,
+    approvedBy: b.approvedBy,
   };
 }
 
@@ -1045,7 +1135,22 @@ function changeRequestCustomerHtml(b, c, contactEmails) {
   );
 }
 
-function ackHtml(b, contactEmails) {
+function ackHtml(b, contactEmails, owners, names) {
+  const groups = owners ? ownerGroupsForBooking(b, owners) : [];
+  if (groups.length > 1) {
+    const who = joinNames(groups.map(g => adminFirstName(g.email, names)));
+    return emailShell(
+      "We received your request",
+      "Request received",
+      '<p style="font-size:16px;margin:0 0 12px">Hi ' + esc(b.name) + ', we have your request <b>' + esc(b.id) + "</b>.</p>" +
+      infoBox("<b>Your linens come from " + groups.length + " different people: " + esc(who) + ".</b><br>" +
+        "Each of them will confirm their own linens and email you separately, so you may get more than one email. " +
+        "You will also collect from (and return to) each of them at their own address.") +
+      infoBox("<b>Pickup</b><br>" + esc(fmtDate(b.pickup)) + "<br><br><b>Return by</b><br>" + esc(fmtDate(b.ret))) +
+      groups.map(g => adminSectionHtml(b, g, names, "request")).join("") +
+      changeDetailsButtonHtml(b)
+    );
+  }
   return emailShell(
     "We received your request",
     "Request received",
@@ -1056,7 +1161,30 @@ function ackHtml(b, contactEmails) {
   );
 }
 
-function approvalHtml(b, contactEmails, collectionAddresses) {
+function approvalHtml(b, contactEmails, collectionAddresses, owners, names) {
+  const groups = owners ? ownerGroupsForBooking(b, owners) : [];
+  if (groups.length > 1) {
+    const done = groups.filter(g => g.approved);
+    const waiting = groups.filter(g => !g.approved);
+    const all = !waiting.length;
+    const intro = all
+      ? "all the linens in your reservation <b>" + esc(b.id) + "</b> are now confirmed."
+      : "part of your reservation <b>" + esc(b.id) + "</b> is confirmed.";
+    const summary = all
+      ? "<b>Everything is confirmed.</b><br>Your linens come from " + groups.length + " different people, so you collect from (and return to) each of them at their own address. Details for each are below."
+      : "&#9989; <b>Confirmed by " + esc(joinNames(done.map(g => adminFirstName(g.email, names)))) + "</b><br>" +
+        "&#9203; <b>Still waiting for " + esc(joinNames(waiting.map(g => adminFirstName(g.email, names)))) + "</b> to confirm their linens. You will get a separate email when they do.";
+    return emailShell(
+      all ? "Your booking is approved" : "Part of your booking is approved",
+      all ? "Your linens are confirmed" : "Part of your booking is confirmed",
+      '<p style="font-size:16px;margin:0 0 12px">Hi ' + esc(b.name) + ", " + intro + "</p>" +
+      infoBox(summary) +
+      infoBox("<b>Pickup</b><br>" + esc(fmtDate(b.pickup)) + "<br><br><b>Return by</b><br>" + esc(fmtDate(b.ret))) +
+      groups.map(g => adminSectionHtml(b, g, names, "approval")).join("") +
+      careHtml(b) +
+      changeDetailsButtonHtml(b)
+    );
+  }
   return emailShell(
     "Your booking is approved",
     "Your linens are confirmed",
@@ -1075,7 +1203,7 @@ function hasMiriContact(contactEmails) {
   return (contactEmails || []).some(email => normalizeEmail(email) === normalizeEmail(MIRI_ADMIN_EMAIL));
 }
 
-function suggestedDonationHtml(contactEmails, bookingId) {
+function suggestedDonationHtml(contactEmails, bookingId, buttonLabel) {
   if (hasMiriContact(contactEmails)) {
     return infoBox(
       "<b>Suggested donation</b><br>" +
@@ -1085,7 +1213,7 @@ function suggestedDonationHtml(contactEmails, bookingId) {
       "Sort code: 04-00-75<br>" +
       "Account number: 42313333<br><br>" +
       "Please email once it has been paid."
-    ) + contactButtonsHtml(contactEmails, "Donation paid for booking " + (bookingId || ""));
+    ) + contactButtonsHtml(contactEmails, "Donation paid for booking " + (bookingId || ""), buttonLabel);
   }
 
   return infoBox(
@@ -1111,8 +1239,20 @@ function collectionAddressHtml(addresses, title) {
   );
 }
 
-function customerReminderHtml(b, events, dateISO, contactEmails, collectionAddresses) {
+function customerReminderHtml(b, events, dateISO, contactEmails, collectionAddresses, owners, names) {
   const eventCopy = events.map(eventLabel).join(" and ");
+  const groups = owners ? ownerGroupsForBooking(b, owners) : [];
+  if (groups.length > 1) {
+    return emailShell(
+      "Reminder",
+      eventCopy,
+      '<p style="font-size:16px;margin:0 0 12px">Hi ' + esc(b.name) + ", this is your reminder for today, " + esc(fmtDate(dateISO)) + ".</p>" +
+      infoBox("<b>Your linens come from " + groups.length + " different people</b>, so please arrange a time with each of them. Details for each are below.") +
+      infoBox("<b>Pickup</b><br>" + esc(fmtDate(b.pickup)) + "<br><br><b>Return by</b><br>" + esc(fmtDate(b.ret))) +
+      groups.map(g => adminSectionHtml(b, g, names, "reminder", events)).join("") +
+      careHtml(b)
+    );
+  }
   return emailShell(
     "Reminder",
     eventCopy,
@@ -1124,6 +1264,40 @@ function customerReminderHtml(b, events, dateISO, contactEmails, collectionAddre
     tableBlock(b.items) +
     careHtml(b)
   );
+}
+
+// One box per admin in a booking that mixes linens from more than one admin.
+function adminSectionHtml(b, group, names, mode, events) {
+  const first = adminFirstName(group.email, names);
+  const pending = mode !== "request" && !group.approved;
+  const status = mode === "request"
+    ? '<span style="color:#80786B">Waiting for ' + esc(first) + " to confirm</span>"
+    : group.approved
+      ? '<span style="color:#2E7D4F">&#9989; Confirmed</span>'
+      : '<span style="color:#A27A2E">&#9203; Not confirmed yet</span>';
+  let body = tableBlock(group.items);
+
+  if (mode === "request") {
+    body += '<p style="margin:8px 0 0">' + esc(first) + " will confirm these and email you.</p>" +
+      contactButtonsHtml([group.email], "Question about request " + b.id, "Email " + first);
+  } else if (pending) {
+    body += '<p style="margin:8px 0 0">' + esc(first) + " hasn't confirmed these yet. You will get a separate email when they do. Please don't collect them until then.</p>" +
+      contactButtonsHtml([group.email], "Question about booking " + b.id, "Email " + first);
+  } else {
+    const label = mode === "reminder" ? arrangeLabelForEvents(events) : "pickup / drop-off";
+    const title = mode === "reminder" ? addressTitleForEvents(events) : "Pickup / drop-off address";
+    const showDonation = mode !== "reminder" || hasMiriContact([group.email]) || (events || []).includes("return");
+    body += infoBox("<b>" + esc(title) + "</b><br>" + esc(collectionAddressForEmail(group.email))) +
+      '<p style="font-size:15px;margin:12px 0 0"><b>Please email ' + esc(first) + " to arrange a time for " + esc(label) + ".</b></p>" +
+      contactButtonsHtml([group.email], "Arrange " + label + " time for booking " + b.id, "Email " + first) +
+      (showDonation ? suggestedDonationHtml([group.email], b.id, "Email " + first) : "");
+  }
+
+  return '<div style="border:2px solid ' + (pending ? "#E5D9C4" : "#1F4A45") + ';border-radius:14px;padding:16px;margin:18px 0">' +
+    '<div style="font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:#A27A2E;font-weight:700">From ' + esc(first) + "</div>" +
+    '<div style="font-size:15px;margin:4px 0 0">' + status + "</div>" +
+    body +
+    "</div>";
 }
 
 function arrangeTimeHtml(contactEmails, bookingId, actionLabel) {
@@ -1191,10 +1365,10 @@ function emailShell(preheader, title, body) {
     "</div></div></div>";
 }
 
-function contactButtonsHtml(emails, subject) {
+function contactButtonsHtml(emails, subject, label) {
   const clean = [...new Set((emails || []).map(normalizeEmail).filter(Boolean))];
   if (!clean.length) clean.push(MAIN_ADMIN_EMAIL);
-  return '<div style="margin:22px 0 4px"><a href="mailto:' + esc(clean.join(",")) + '?subject=' + encodeURIComponent(subject || "Question about my booking") + '" style="' + secondaryButtonStyle() + '">Contact us</a></div>';
+  return '<div style="margin:22px 0 4px"><a href="mailto:' + esc(clean.join(",")) + '?subject=' + encodeURIComponent(subject || "Question about my booking") + '" style="' + secondaryButtonStyle() + '">' + esc(label || "Contact us") + '</a></div>';
 }
 
 function buttonStyle() {
