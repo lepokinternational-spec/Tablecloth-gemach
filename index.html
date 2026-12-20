@@ -77,6 +77,13 @@
   a.mailbtn{display:inline-block;text-decoration:none}
   .clash-tag{margin-top:8px;padding:8px 10px;border-radius:8px;background:#FBF0DA;color:#8A6516;font-size:.8rem;line-height:1.35}
   .also-requested{margin-top:8px;font-size:.8rem;color:#8A6516;background:#FBF0DA;border-radius:8px;padding:6px 9px}
+  .change-banner{margin:0 0 12px;padding:10px 12px;border-radius:10px;background:#E1F0E5;color:#2A6B3E;font-size:.85rem;line-height:1.4}
+  .change-table{width:100%;border-collapse:collapse;font-size:.85rem;margin:0 0 12px}
+  .change-table th{text-align:left;color:var(--ink-soft);font-weight:600;padding:4px 6px}
+  .change-table td{border-top:1px solid var(--line);padding:7px 6px;vertical-align:top}
+  .change-table td:first-child{font-weight:600;white-space:nowrap}
+  .change-table td.changed{font-weight:700;color:var(--teal)}
+  .cr-add{margin-top:10px;width:100%;font-family:inherit;font-size:.95rem;border:1px solid var(--line);border-radius:10px;padding:10px;background:#fff}
   .ap-care-note{font-size:.85rem;margin:4px 0 12px}
   .ap-row-ctl{display:flex;align-items:center;gap:8px;flex-shrink:0}
   .ap-set{font-size:.85rem;font-weight:600;color:var(--ink-soft);white-space:nowrap}
@@ -1496,7 +1503,7 @@
       const visualStatus=bookingVisualStatus(b);
       body+='<div class="daycard"><div class="dctop"><b>'+b.name+'</b> <span style="color:var(--ink-soft);font-size:.8rem">'+b.id+'</span><span class="pill '+visualStatus+'" style="margin-left:auto">'+visualStatus+'</span></div>'
         +'<div class="dcmeta">📦 Loan: <b>'+fmt(b.pickup||b.start)+' → '+fmt(b.ret||b.start)+'</b> ('+daysInc(b.pickup||b.start,b.ret||b.start)+' days)'
-        +'<br>'+contactLinksHtml(b)+'<br>📍 '+b.address+(b.amount?'<br>🔢 Quantity: '+b.amount:'')+(b.note?'<br>📝 '+b.note:'')+bookingDatesHtml(b)+clashTagHtml(b)+'</div>'
+        +'<br>'+contactLinksHtml(b)+'<br>📍 '+b.address+(b.amount?'<br>🔢 Quantity: '+b.amount:'')+(b.note?'<br>📝 '+b.note:'')+bookingDatesHtml(b)+clashTagHtml(b)+changeTagHtml(b)+'</div>'
         +'<div class="items">'+ownedBookingItems(b).map(i=>'<span class="tag">'+i.qty+'× '+i.name+'</span>').join('')+'</div>'
         +'<div class="acts" data-id="'+b.id+'"></div></div>';
     });
@@ -1526,7 +1533,8 @@
   }
 
   // admin sets pickup & return, then a confirmation email goes to the customer
-  function showApproveModal(b,dISO){
+  function showApproveModal(b,dISO,opts){
+    opts=opts||{};
     if(!bookingOwnedByCurrentAdmin(b)){toast("You can only approve your own tablecloths");return;}
     const defPickup=b.pickup||iso(addDays(parseISO(b.start),-1));
     const defRet=b.ret||iso(addDays(parseISO(b.start),1));
@@ -1542,7 +1550,7 @@
     document.getElementById("modalBody").innerHTML=
       '<div class="email"><div class="head"><div class="from">Arrange &amp; approve · '+b.id+'</div><h3>Edit booking</h3></div>'
       +'<div class="meta">For <span>'+b.name+'</span> · Requested: <span>'+fmt(b.pickup||b.start)+' → '+fmt(b.ret||b.start)+'</span>'+(HFMT?' · <span class="he" dir="rtl">'+hebFull(parseISO(b.pickup||b.start))+'</span>':'')+'</div>'
-      +'<div class="bd"><div class="recap">'+lines+'</div>'
+      +'<div class="bd">'+(opts.banner?'<div class="change-banner">'+opts.banner+'</div>':'')+'<div class="recap">'+lines+'</div>'
       +carePreview
       +'<div class="form"><div class="admin-date-row">'
       +'<div class="field"><label>Pickup date</label><button type="button" class="datefield ap-date on" id="apPickupBtn"><span id="apPickupText"></span><span class="he" id="apPickupHe" dir="rtl"></span></button></div>'
@@ -1701,6 +1709,7 @@
       const ownedItems=validateApproveItems(); if(!ownedItems)return;
       b.items=(b.items||[]).filter(it=>!itemOwnedByCurrentAdmin(it)).concat(ownedItems);
       b.pickup=p; b.ret=r; markApproved(b); b.customerNote=document.getElementById("apCustomerNote").value.trim(); attachCareInstructions(b);
+      if(opts.onSave)opts.onSave(b);
       await api("update",{booking:b,sendApproval:true,careInstructions:b.careInstructions,careInstructionsList:b.careInstructionsList},true);
       const archived=await archiveClashingRequests(b);
       renderAdmin(); renderCalendar(); renderCatalog(); renderCart();
@@ -1944,6 +1953,71 @@
     if(id)u.searchParams.set("booking",id);
     return u.toString();
   }
+  function requestedChange(){
+    const q=new URLSearchParams(location.search);
+    return q.get("change")&&q.get("token")?{id:q.get("change"),token:q.get("token")}:null;
+  }
+  async function showChangeRequestForm(req){
+    const body=document.getElementById("modalBody");
+    body.innerHTML='<div class="email"><div class="bd"><p>Loading your booking…</p></div></div>'; openModal();
+    let bk;
+    try{ bk=(await api("bookingForChange",req)).booking; }
+    catch(e){ body.innerHTML='<div class="email"><div class="head"><div class="from">Change booking</div><h3>Booking not found</h3></div><div class="bd"><p>We couldn\'t open this booking. It may have been cancelled. Please reply to your confirmation email instead.</p></div></div>'; return; }
+    const src=bk.changeRequest||bk;
+    let items=(src.items||[]).map(it=>({id:it.id,name:it.name,qty:parseInt(it.qty,10)||1}));
+    const minDate=iso(today());
+    body.innerHTML='<div class="email"><div class="head"><div class="from">Booking '+esc(bk.id)+'</div><h3>Change your details</h3></div><div class="bd"><div class="form">'
+      +(bk.changeRequest?'<div class="clash-tag" style="margin:0 0 12px">You already sent a change request. Sending again replaces it.</div>':'')
+      +'<p class="sub" style="font-size:.9rem;margin-top:0">Fix anything that\'s wrong and send it to us. Your booking stays as it is until we approve the change.</p>'
+      +'<div class="field"><label>Full name</label><input id="crName" value="'+esc(src.name||bk.name||"")+'"></div>'
+      +'<div class="row2"><div class="field"><label>Phone</label><input id="crPhone" value="'+esc(src.phone||bk.phone||"")+'"></div>'
+      +'<div class="field"><label>Email</label><input id="crEmail" value="'+esc(src.email||bk.email||"")+'"></div></div>'
+      +'<div class="field"><label>Address</label><input id="crAddress" value="'+esc(src.address||bk.address||"")+'"></div>'
+      +'<div class="row2"><div class="field"><label>Pickup date</label><input type="date" id="crPickup" min="'+minDate+'" value="'+esc(src.pickup||"")+'"></div>'
+      +'<div class="field"><label>Return by</label><input type="date" id="crReturn" min="'+minDate+'" value="'+esc(src.ret||"")+'"></div></div>'
+      +'<div class="field"><label>Tablecloths</label><div id="crItems"></div></div>'
+      +'<div class="field"><label>Anything else we should know? (optional)</label><textarea id="crMessage" placeholder="e.g. Our event moved to the following week">'+esc(bk.changeRequest&&bk.changeRequest.message||"")+'</textarea></div>'
+      +'<div class="sub" id="crFormErr" style="color:#9A3520;font-size:.9rem"></div>'
+      +'<button class="btn" id="crSend" style="width:100%">Send change request</button>'
+      +'</div></div></div>';
+    function drawItems(){
+      const holder=document.getElementById("crItems");
+      const rows=items.map((it,i)=>{
+        const inv=INVENTORY.find(x=>x.id===it.id);
+        const remove='<button type="button" class="ap-remove" data-cr-remove="'+i+'" aria-label="Remove '+esc(it.name)+'">✕</button>';
+        const ctl=inv&&hasVariableQuantity(inv)
+          ?'<div class="stepper"><button type="button" data-cr-minus="'+i+'" '+(it.qty<=1?'disabled':'')+'>-</button><input value="'+it.qty+'" readonly aria-label="'+esc(it.name)+' quantity"><button type="button" data-cr-plus="'+i+'" '+(it.qty>=inv.stock?'disabled':'')+'>+</button></div>'
+          :'<span class="ap-set">'+(inv?'Set · '+inv.stock+' included':it.qty+'×')+'</span>';
+        return '<div class="nbitem"><span>'+esc(it.name)+'</span><div class="ap-row-ctl">'+ctl+remove+'</div></div>';
+      }).join("");
+      const choices=INVENTORY.filter(inv=>!items.some(it=>it.id===inv.id));
+      holder.innerHTML=(rows||'<p class="sub">No tablecloths selected.</p>')
+        +(choices.length?'<select id="crAdd" class="cr-add"><option value="">+ Add another tablecloth…</option>'+choices.map(inv=>'<option value="'+esc(inv.id)+'">'+esc(inv.name)+'</option>').join("")+'</select>':'');
+      holder.querySelectorAll("[data-cr-remove]").forEach(b=>b.onclick=()=>{items.splice(+b.dataset.crRemove,1);drawItems();});
+      holder.querySelectorAll("[data-cr-minus]").forEach(b=>b.onclick=()=>{const it=items[+b.dataset.crMinus];it.qty=Math.max(1,it.qty-1);drawItems();});
+      holder.querySelectorAll("[data-cr-plus]").forEach(b=>b.onclick=()=>{const it=items[+b.dataset.crPlus],inv=INVENTORY.find(x=>x.id===it.id);it.qty=Math.min(inv?inv.stock:it.qty+1,it.qty+1);drawItems();});
+      const add=document.getElementById("crAdd");
+      if(add)add.onchange=()=>{const inv=INVENTORY.find(x=>x.id===add.value); if(!inv)return; items.push({id:inv.id,name:inv.name,qty:hasVariableQuantity(inv)?1:inv.stock}); drawItems();};
+    }
+    drawItems();
+    document.getElementById("crSend").onclick=async()=>{
+      const err=document.getElementById("crFormErr"), btn=document.getElementById("crSend");
+      const change={name:val("crName"),phone:val("crPhone"),email:val("crEmail"),address:val("crAddress"),
+        pickup:val("crPickup"),ret:val("crReturn"),items,message:val("crMessage")};
+      if(!change.pickup||!change.ret||change.ret<change.pickup){err.textContent="Please choose a pickup date and a return date on or after it.";return;}
+      if(!items.length){err.textContent="Please keep at least one tablecloth.";return;}
+      if(!change.name||!change.email){err.textContent="Please fill in your name and email.";return;}
+      btn.disabled=true; btn.textContent="Sending…"; err.textContent="";
+      try{
+        await api("requestChange",{id:req.id,token:req.token,change});
+        body.innerHTML='<div class="email"><div class="head"><div class="from">Booking '+esc(bk.id)+'</div><h3>Change request sent</h3></div><div class="bd"><p>Thank you. We\'ve received your change request and emailed you a copy. Your booking stays as it was until we approve the change, and we\'ll email you once we have.</p></div></div>';
+        history.replaceState(null,"",location.pathname);
+      }catch(e){
+        btn.disabled=false; btn.textContent="Send change request";
+        err.textContent="Could not send: "+(e&&e.message?e.message:e)+". Please try again or reply to your confirmation email.";
+      }
+    };
+  }
   function requestedApprovalId(){
     const q=new URLSearchParams(location.search);
     return q.get("admin")==="1" ? (q.get("booking")||"") : "";
@@ -1965,6 +2039,7 @@
     if(!pendingApproveId)return false;
     const b=bookings.find(x=>x.id===pendingApproveId);
     if(!b){ toast("Could not find booking "+pendingApproveId); return false; }
+    if(b.changeRequest){ showChangeReviewModal(b); return true; }
     showApproveModal(b,iso(parseISO(b.start)));
     return true;
   }
@@ -2013,8 +2088,71 @@
       +'<div class="stat"><div class="n">'+pieces+'</div><div class="l">Linens out today</div></div>'
       +'<div class="stat"><div class="n">'+fam+'</div><div class="l">Families served</div></div>';
   }
+  function renderChangeRequestList(wrap){
+    let el=document.getElementById("changeRequestsList");
+    if(!el){ el=document.createElement("div"); el.id="changeRequestsList"; wrap.parentNode.insertBefore(el,wrap); }
+    const list=adminBookings().filter(b=>b.changeRequest&&b.status!=="cancelled"&&b.status!=="declined");
+    if(!list.length){ el.innerHTML=""; return; }
+    el.innerHTML='<div class="pending-head"><div><h3>Change requests</h3><div class="sub">Customers asking to change a booking.</div></div><span class="pill pending">'+list.length+'</span></div>'
+      +'<div class="pending-list">'+list.map(b=>'<div class="pending-card"><div class="pending-card-top"><div><div class="pending-title">'+esc(b.name||"Booking")+'</div><div class="pending-id">'+esc(b.id)+' · '+esc(b.status||"")+'</div></div>'
+        +'<div class="pending-date">'+fmt(b.changeRequest.pickup)+' → '+fmt(b.changeRequest.ret)+'</div></div>'
+        +'<div class="sub" style="font-size:.85rem">✏️ Requested '+esc(fmtStamp(b.changeRequest.requestedAt))+'</div>'
+        +'<div class="pending-actions"><button class="btn sm" data-review-change="'+esc(b.id)+'">Review change</button></div></div>').join("")+'</div>';
+    el.querySelectorAll("[data-review-change]").forEach(btn=>btn.onclick=()=>{
+      const b=bookings.find(x=>x.id===btn.dataset.reviewChange); if(b)showChangeReviewModal(b);
+    });
+  }
+  function changeTagHtml(b){
+    return b&&b.changeRequest?'<div class="clash-tag">✏️ Customer has asked to change this booking</div>':'';
+  }
+  function itemsText(list){ return (list||[]).map(it=>(it.qty||1)+"× "+it.name).join(", "); }
+  function showChangeReviewModal(b){
+    const c=b.changeRequest; if(!c)return;
+    const rows=[["Name",b.name,c.name],["Phone",b.phone,c.phone],["Email",b.email,c.email],["Address",b.address,c.address],
+      ["Pickup",fmt(b.pickup||b.start),fmt(c.pickup)],["Return by",fmt(b.ret||b.start),fmt(c.ret)],["Tablecloths",itemsText(b.items),itemsText(c.items)]];
+    document.getElementById("modalBody").innerHTML=
+      '<div class="email"><div class="head"><div class="from">Change request · '+esc(b.id)+'</div><h3>'+esc(b.name||"Customer")+'</h3></div>'
+      +'<div class="bd"><div class="sub" style="font-size:.85rem;margin-bottom:8px">Requested '+esc(fmtStamp(c.requestedAt))+'. Changes are in bold.</div>'
+      +'<table class="change-table"><tr><th></th><th>Was</th><th>Change to</th></tr>'
+      +rows.map(([l,was,now])=>'<tr><td>'+l+'</td><td>'+esc(was||"")+'</td><td'+(String(was||"")!==String(now||"")?' class="changed"':'')+'>'+esc(now||"")+'</td></tr>').join("")
+      +'</table>'
+      +(c.message?'<div class="pending-note"><b>Message:</b> '+esc(c.message)+'</div>':'')
+      +'<div class="sub" id="crErr" style="color:#9A3520;font-size:.9rem"></div>'
+      +'<div class="cta"><button class="btn" style="flex:1" id="crApprove">Approve change</button><button class="btn ghost" id="crDecline">Decline</button></div>'
+      +'<div class="sub" style="font-size:.8rem;margin-top:8px">Approve opens the booking with the new details so you can check availability, then save to email the customer. Decline keeps the booking as it was and emails the customer.</div>'
+      +'</div></div>';
+    document.getElementById("crApprove").onclick=()=>{
+      const nb=JSON.parse(JSON.stringify(b));
+      ["name","phone","email","address"].forEach(k=>{ if(c[k])nb[k]=c[k]; });
+      nb.pickup=c.pickup; nb.ret=c.ret; nb.start=c.pickup;
+      nb.items=c.items.map(it=>({id:it.id,name:it.name,qty:it.qty,ownerEmail:clothOwnerEmail(it.id)}));
+      delete nb.changeRequest;
+      showApproveModal(nb,iso(parseISO(nb.pickup)),{
+        banner:'✏️ Reviewing '+esc(b.name||"the customer")+'\'s change request. Check the dates and tablecloths, then save to approve the change and email them.',
+        onSave:saved=>{ const ix=bookings.findIndex(x=>x.id===saved.id); if(ix>=0)bookings[ix]=saved; }
+      });
+    };
+    document.getElementById("crDecline").onclick=async()=>{
+      const btn=document.getElementById("crDecline"); btn.disabled=true;
+      const old=b.changeRequest; delete b.changeRequest;
+      try{
+        await api("update",{booking:b},true);
+        try{
+          await api("contactCustomer",{id:b.id,subject:"About your change request for booking "+b.id,
+            message:"Sorry, we weren't able to make the change you asked for. Your booking is still as it was. Please reply to this email if you have any questions."},true);
+          toast("Change declined — customer emailed");
+        }catch(e){ toast("Change declined, but the email to the customer failed"); }
+        closeModal(); renderAdmin(); renderCalendar(); renderCatalog();
+      }catch(e){
+        b.changeRequest=old; btn.disabled=false;
+        document.getElementById("crErr").textContent="Could not save: "+(e&&e.message?e.message:e);
+      }
+    };
+    openModal();
+  }
   function renderPendingCalendarList(){
     const wrap=document.getElementById("pendingUnderCalendar"); if(!wrap)return;
+    renderChangeRequestList(wrap);
     const list=[...adminBookings()].filter(b=>b.status==="pending").sort((a,b)=>{
       const ad=parseISO(a.pickup||a.start||iso(today())), bd=parseISO(b.pickup||b.start||iso(today()));
       return ad-bd || new Date(a.created||0)-new Date(b.created||0);
@@ -2034,6 +2172,7 @@
         +(b.note?'<div class="pending-note">'+esc(b.note)+'</div>':'')
         +bookingDatesHtml(b)
         +clashTagHtml(b)
+        +changeTagHtml(b)
         +'</div>'
         +(itemsHtml?'<div class="pending-items">'+itemsHtml+'</div>':'')
         +'<div class="pending-actions">'
@@ -2091,7 +2230,8 @@
   }
   function mkbtn(t,c,fn){const b=document.createElement("button");b.className=c;b.textContent=t;b.onclick=fn;return b;}
   function customerMailto(b){const email=String((b&&b.email)||"").trim(); return email?"mailto:"+encodeURIComponent(email)+"?subject="+encodeURIComponent("Your tablecloth booking "+((b&&b.id)||"")):"";}
-  function appendEmailBtn(acts,b){if(!customerMailto(b))return; acts.append(mkbtn("✉️ Email customer","btn ghost sm",()=>showContactModal(b)));}
+  function appendEmailBtn(acts,b){if(b&&b.changeRequest)acts.prepend(mkbtn("✏️ Review change","btn sm",()=>showChangeReviewModal(b))); appendEmailBtnOnly(acts,b);}
+  function appendEmailBtnOnly(acts,b){if(!customerMailto(b))return; acts.append(mkbtn("✉️ Email customer","btn ghost sm",()=>showContactModal(b)));}
   function showContactModal(b){
     document.getElementById("modalBody").innerHTML=
       '<div class="email"><div class="head"><div class="from">Email customer</div><h3>'+esc(b.name||"Customer")+'</h3></div>'
@@ -2602,7 +2742,9 @@
     await loadBookings();
     await restoreAdminSession();
     updateDateField(); renderCalendar(); renderCatalog(); renderCart();
-    if(pendingApproveId)setView("admin",{clear:false});
+    const changeReq=requestedChange();
+    if(changeReq){ setView("shop"); showChangeRequestForm(changeReq); }
+    else if(pendingApproveId)setView("admin",{clear:false});
     else if(preferredView==="admin")setView("admin",{clear:false,preserveAdmin:true});
     else updateAdminGate();
   })();

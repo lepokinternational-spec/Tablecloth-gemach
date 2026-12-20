@@ -23,6 +23,7 @@ const EMAIL_ALIASES = {
 };
 const EMAIL_RETRY_QUEUE_KEY = "EMAIL_RETRY_QUEUE";
 const CATALOG_CONFIG_KEY = "CATALOG_CONFIG";
+const SITE_URL = "https://tcgemach.co.uk";
 
 export default {
   async fetch(request, env) {
@@ -54,7 +55,7 @@ export default {
       if (request.method === "GET" && action === "ping") {
         return json({
           ok: true,
-          version: "2026-09-29-contact-customer",
+          version: "2026-12-20-change-requests",
           origin: request.headers.get("Origin") || "",
           hasSettings: !!env.SETTINGS,
           hasFromEmail: !!env.FROM_EMAIL,
@@ -192,6 +193,45 @@ export default {
 
         await sendEmail(env, b.email, subject, customerMessageHtml(b, message), admin.email);
         return json({ ok: true, sentTo: b.email }, 200, cors);
+      }
+
+      if (action === "bookingForChange") {
+        const b = (await getBookings(env)).find(x => x.id === body.id);
+        if (!b || !b.token || b.token !== String(body.token || "")) return json({ error: "not found" }, 404, cors);
+        if (b.status === "cancelled" || b.status === "declined") return json({ error: "this booking is no longer active" }, 400, cors);
+        return json({ booking: customerBookingView(b) }, 200, cors);
+      }
+
+      if (action === "requestChange") {
+        const bookings = await getBookings(env);
+        const b = bookings.find(x => x.id === body.id);
+        if (!b || !b.token || b.token !== String(body.token || "")) return json({ error: "not found" }, 404, cors);
+        if (b.status === "cancelled" || b.status === "declined") return json({ error: "this booking is no longer active" }, 400, cors);
+
+        const change = cleanChangeRequest(body.change);
+        if (!change) return json({ error: "please fill in the dates and at least one tablecloth" }, 400, cors);
+        b.changeRequest = change;
+        await upsertBooking(env, b);
+
+        const owners = await getOwners(env);
+        const emailErrors = [];
+        const adminEmails = [...new Set([
+          ...contactEmailsForBooking(b, owners),
+          ...contactEmailsForBooking({ items: change.items }, owners),
+        ])];
+        for (const adminEmail of adminEmails) {
+          try {
+            await sendEmail(env, adminEmail, "Change request for booking " + b.id, changeRequestAdminHtml(b, change), b.email);
+          } catch (e) {
+            emailErrors.push(adminEmail + ": " + errorMessage(e));
+          }
+        }
+        try {
+          await sendEmail(env, b.email, "We received your change request", changeRequestCustomerHtml(b, change, contactEmailsForBooking(b, owners)));
+        } catch (e) {
+          emailErrors.push("customer: " + errorMessage(e));
+        }
+        return json({ ok: true, emailErrors }, 200, cors);
       }
 
       if (action === "cancel") {
@@ -898,13 +938,111 @@ function customerMessageHtml(b, message) {
   );
 }
 
+function changeDetailsUrl(b) {
+  if (!b || !b.id || !b.token) return "";
+  return SITE_URL + "/?change=" + encodeURIComponent(b.id) + "&token=" + encodeURIComponent(b.token);
+}
+
+function changeDetailsButtonHtml(b) {
+  const url = changeDetailsUrl(b);
+  if (!url) return "";
+  return '<div style="margin:18px 0 4px"><a href="' + esc(url) + '" style="' + secondaryButtonStyle() + '">Made a mistake? Click here to change details</a></div>';
+}
+
+function customerBookingView(b) {
+  return {
+    id: b.id,
+    name: b.name,
+    email: b.email,
+    phone: b.phone,
+    address: b.address,
+    note: b.note,
+    pickup: b.pickup || b.start,
+    ret: b.ret || b.start,
+    status: b.status,
+    items: (b.items || []).map(it => ({ id: it.id, name: it.name, qty: it.qty })),
+    changeRequest: b.changeRequest || null,
+  };
+}
+
+function cleanChangeRequest(c) {
+  if (!c || typeof c !== "object") return null;
+  const text = (v, max) => String(v || "").trim().slice(0, max);
+  const isDate = v => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ""));
+  const pickup = text(c.pickup, 10), ret = text(c.ret, 10);
+  if (!isDate(pickup) || !isDate(ret) || ret < pickup) return null;
+  const items = (Array.isArray(c.items) ? c.items : []).slice(0, 40).map(it => ({
+    id: text(it && it.id, 80),
+    name: text(it && it.name, 120),
+    qty: Math.max(1, Math.min(500, parseInt(it && it.qty, 10) || 1)),
+  })).filter(it => it.id && it.name);
+  if (!items.length) return null;
+  return {
+    name: text(c.name, 120),
+    phone: text(c.phone, 40),
+    email: text(c.email, 160),
+    address: text(c.address, 300),
+    pickup,
+    ret,
+    items,
+    message: text(c.message, 2000),
+    requestedAt: new Date().toISOString(),
+  };
+}
+
+function changeRowsHtml(b, c) {
+  const itemsText = list => (list || []).map(it => (it.qty || 1) + " x " + it.name).join(", ");
+  const rows = [
+    ["Name", b.name, c.name],
+    ["Phone", b.phone, c.phone],
+    ["Email", b.email, c.email],
+    ["Address", b.address, c.address],
+    ["Pickup", fmtDate(b.pickup || b.start), fmtDate(c.pickup)],
+    ["Return by", fmtDate(b.ret || b.start), fmtDate(c.ret)],
+    ["Tablecloths", itemsText(b.items), itemsText(c.items)],
+  ];
+  return '<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;margin:16px 0;font-size:14px">' +
+    '<tr><td style="padding:6px 8px 6px 0;color:#80786B"></td><td style="padding:6px 8px;color:#80786B"><b>Was</b></td><td style="padding:6px 0;color:#80786B"><b>Change to</b></td></tr>' +
+    rows.map(([label, was, now]) => {
+      const changed = String(was || "") !== String(now || "");
+      return '<tr><td style="padding:8px 8px 8px 0;border-top:1px solid #E5D9C4;vertical-align:top"><b>' + esc(label) + '</b></td>' +
+        '<td style="padding:8px;border-top:1px solid #E5D9C4;vertical-align:top;color:#6B665B">' + esc(was || "") + '</td>' +
+        '<td style="padding:8px 0;border-top:1px solid #E5D9C4;vertical-align:top' + (changed ? ';color:#1F4A45;font-weight:700' : '') + '">' + esc(now || "") + '</td></tr>';
+    }).join("") +
+    "</table>";
+}
+
+function changeRequestAdminHtml(b, c) {
+  const reviewUrl = SITE_URL + "/?admin=1&booking=" + encodeURIComponent(b.id);
+  return emailShell(
+    "Change request",
+    "Change request for " + esc(b.id),
+    '<p style="font-size:16px;margin:0 0 12px"><b>' + esc(b.name) + "</b> has asked to change their booking. Changes are shown in bold.</p>" +
+    changeRowsHtml(b, c) +
+    (c.message ? infoBox("<b>Message from customer</b><br>" + nl2br(esc(c.message))) : "") +
+    '<p style="margin:24px 0 6px"><a href="' + esc(reviewUrl) + '" style="' + buttonStyle() + '">Review change</a></p>'
+  );
+}
+
+function changeRequestCustomerHtml(b, c, contactEmails) {
+  return emailShell(
+    "We received your change request",
+    "Change request received",
+    '<p style="font-size:16px;margin:0 0 18px">Hi ' + esc(c.name || b.name) + ", we have your change request for booking <b>" + esc(b.id) +
+    "</b>. Your booking stays as it was until we approve the change, and we'll email you once we have.</p>" +
+    changeRowsHtml(b, c) +
+    contactButtonsHtml(contactEmails, "Question about change to booking " + b.id)
+  );
+}
+
 function ackHtml(b, contactEmails) {
   return emailShell(
     "We received your request",
     "Request received",
     '<p style="font-size:16px;margin:0 0 18px">Hi ' + esc(b.name) + ', we have your request <b>' + esc(b.id) + "</b> and will confirm by email shortly.</p>" +
     tableBlock(b.items) +
-    contactButtonsHtml(contactEmails, "Question about request " + b.id)
+    contactButtonsHtml(contactEmails, "Question about request " + b.id) +
+    changeDetailsButtonHtml(b)
   );
 }
 
@@ -918,7 +1056,8 @@ function approvalHtml(b, contactEmails, collectionAddresses) {
     arrangeTimeHtml(contactEmails, b.id, "pickup / drop-off") +
     suggestedDonationHtml(contactEmails, b.id) +
     tableBlock(b.items) +
-    careHtml(b)
+    careHtml(b) +
+    changeDetailsButtonHtml(b)
   );
 }
 
