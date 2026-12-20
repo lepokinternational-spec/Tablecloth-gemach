@@ -84,6 +84,9 @@
   .change-table td:first-child{font-weight:600;white-space:nowrap}
   .change-table td.changed{font-weight:700;color:var(--teal)}
   .cr-add{margin-top:10px;width:100%;font-family:inherit;font-size:.95rem;border:1px solid var(--line);border-radius:10px;padding:10px;background:#fff}
+  .daynav{display:flex;justify-content:space-between;gap:10px;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--paper)}
+  .daynav button{border:1px solid var(--line);background:#fff;color:var(--teal);font:inherit;font-weight:600;font-size:.85rem;border-radius:999px;padding:7px 14px;cursor:pointer}
+  .daynav button:hover{border-color:var(--teal)}
   .ap-care-note{font-size:.85rem;margin:4px 0 12px}
   .ap-row-ctl{display:flex;align-items:center;gap:8px;flex-shrink:0}
   .ap-set{font-size:.85rem;font-weight:600;color:var(--ink-soft);white-space:nowrap}
@@ -1490,12 +1493,33 @@
     }
   }
 
+  // Move the open day popup to the previous/next day (buttons, swipe, arrow keys).
+  function stepDayModal(step){
+    const nav=document.getElementById("dayNav"); if(!nav)return;
+    showDayModal(iso(addDays(parseISO(nav.dataset.day),step)));
+  }
+  (function bindDaySwipe(){
+    const overlay=document.getElementById("overlay"); if(!overlay)return;
+    let x0=null,y0=null;
+    overlay.addEventListener("touchstart",e=>{ if(e.touches.length!==1){x0=null;return;} x0=e.touches[0].clientX; y0=e.touches[0].clientY; },{passive:true});
+    overlay.addEventListener("touchend",e=>{
+      if(x0===null||!document.getElementById("dayNav"))return;
+      const t=e.changedTouches[0], dx=t.clientX-x0, dy=t.clientY-y0; x0=null;
+      if(Math.abs(dx)>60&&Math.abs(dx)>Math.abs(dy)*1.5)stepDayModal(dx<0?1:-1);
+    },{passive:true});
+    document.addEventListener("keydown",e=>{
+      if(!overlay.classList.contains("show")||!document.getElementById("dayNav"))return;
+      if(/^(INPUT|TEXTAREA|SELECT)$/.test((e.target&&e.target.tagName)||""))return;
+      if(e.key==="ArrowLeft")stepDayModal(-1); else if(e.key==="ArrowRight")stepDayModal(1);
+    });
+  })();
   function showDayModal(dISO){
     const date=parseISO(dISO), bks=bookingsOnDay(dISO);
     const heb=HFMT?hebFull(date):"", hols=holidaysFor(date).map(h=>h.n).join(" · ");
     let body='<div class="email"><div class="head"><div class="from">Bookings on this day</div>'
       +'<h3>'+date.toLocaleDateString("en-GB",{weekday:"long",day:"numeric",month:"long",year:"numeric"})+'</h3>'
-      +(heb?'<div style="font-size:.85rem;opacity:.85" dir="rtl">'+heb+'</div>':'')+'</div>';
+      +(heb?'<div style="font-size:.85rem;opacity:.85" dir="rtl">'+heb+'</div>':'')+'</div>'
+      +'<div class="daynav" id="dayNav" data-day="'+dISO+'"><button type="button" data-day-step="-1" aria-label="Previous day">‹ Previous day</button><button type="button" data-day-step="1" aria-label="Next day">Next day ›</button></div>';
     if(hols) body+='<div class="meta">Holiday: <span>'+hols+'</span></div>';
     body+='<div class="bd">';
     if(!bks.length) body+='<p style="color:var(--ink-soft)">No active bookings on this day.</p>';
@@ -1509,6 +1533,8 @@
     });
     body+='</div></div>';
     document.getElementById("modalBody").innerHTML=body;
+    document.querySelectorAll("#dayNav [data-day-step]").forEach(btn=>btn.onclick=()=>stepDayModal(+btn.dataset.dayStep));
+    const modalEl=document.querySelector("#overlay .modal"); if(modalEl)modalEl.scrollTop=0;
     bks.forEach(b=>{
       const acts=document.querySelector('.acts[data-id="'+b.id+'"]'); if(!acts)return;
       appendEmailBtn(acts,b);
