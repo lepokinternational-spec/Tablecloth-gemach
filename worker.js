@@ -55,7 +55,7 @@ export default {
       if (request.method === "GET" && action === "ping") {
         return json({
           ok: true,
-          version: "2026-12-20-change-requests",
+          version: "2026-12-20-reply-to-admin",
           origin: request.headers.get("Origin") || "",
           hasSettings: !!env.SETTINGS,
           hasFromEmail: !!env.FROM_EMAIL,
@@ -134,7 +134,7 @@ export default {
         const owners = await getOwners(env);
         const emailErrors = await sendNewRequestEmails(env, b, body.approveUrl);
         try {
-          await sendEmail(env, b.email, "We received your tablecloth request", ackHtml(b, contactEmailsForBooking(b, owners)));
+          await sendEmail(env, b.email, "We received your tablecloth request", ackHtml(b, contactEmailsForBooking(b, owners)), contactEmailsForBooking(b, owners));
         } catch (e) {
           emailErrors.push("customer confirmation: " + errorMessage(e));
           await queueEmailRetry(
@@ -143,7 +143,8 @@ export default {
             b.email,
             "We received your tablecloth request",
             ackHtml(b, contactEmailsForBooking(b, owners)),
-            errorMessage(e)
+            errorMessage(e),
+            contactEmailsForBooking(b, owners)
           );
           console.error("customer confirmation email failed", e);
         }
@@ -167,7 +168,7 @@ export default {
 
         if (body.sendApproval && b.email) {
           const contactEmails = contactEmailsForBooking(b, owners, admin.email);
-          await sendEmail(env, b.email, "Your tablecloth booking is approved", approvalHtml(b, contactEmails, collectionAddressesForBooking(b, owners, admin.email)));
+          await sendEmail(env, b.email, "Your tablecloth booking is approved", approvalHtml(b, contactEmails, collectionAddressesForBooking(b, owners, admin.email)), contactEmails);
         }
 
         return json({ ok: true }, 200, cors);
@@ -227,7 +228,7 @@ export default {
           }
         }
         try {
-          await sendEmail(env, b.email, "We received your change request", changeRequestCustomerHtml(b, change, contactEmailsForBooking(b, owners)));
+          await sendEmail(env, b.email, "We received your change request", changeRequestCustomerHtml(b, change, contactEmailsForBooking(b, owners)), contactEmailsForBooking(b, owners));
         } catch (e) {
           emailErrors.push("customer: " + errorMessage(e));
         }
@@ -333,7 +334,7 @@ export default {
       }
 
       if (!action && body.email && body.id) {
-        await sendEmail(env, body.email, "Your tablecloth booking is approved", approvalHtml(body, [MAIN_ADMIN_EMAIL], collectionAddressesForBooking(body, {}, MAIN_ADMIN_EMAIL)));
+        await sendEmail(env, body.email, "Your tablecloth booking is approved", approvalHtml(body, [MAIN_ADMIN_EMAIL], collectionAddressesForBooking(body, {}, MAIN_ADMIN_EMAIL)), MAIN_ADMIN_EMAIL);
         return json({ ok: true }, 200, cors);
       }
 
@@ -377,7 +378,7 @@ async function sendDailyReminders(env, dateISO) {
     const customerKey = "REMINDER_SENT:" + dateISO + ":customer:" + b.id + ":" + events.join("-");
     if (!(await env.SETTINGS.get(customerKey))) {
       try {
-        await sendEmail(env, b.email, customerReminderSubject(events), customerReminderHtml(b, events, dateISO, contactEmailsForBooking(b, owners), collectionAddressesForBooking(b, owners)));
+        await sendEmail(env, b.email, customerReminderSubject(events), customerReminderHtml(b, events, dateISO, contactEmailsForBooking(b, owners), collectionAddressesForBooking(b, owners)), contactEmailsForBooking(b, owners));
         await env.SETTINGS.put(customerKey, "1", { expirationTtl: 60 * 60 * 24 * 45 });
         customerEmails++;
       } catch (e) {
@@ -388,7 +389,8 @@ async function sendDailyReminders(env, dateISO) {
           b.email,
           customerReminderSubject(events),
           customerReminderHtml(b, events, dateISO, contactEmailsForBooking(b, owners), collectionAddressesForBooking(b, owners)),
-          errorMessage(e)
+          errorMessage(e),
+          contactEmailsForBooking(b, owners)
         );
         await env.SETTINGS.put(customerKey, "queued", { expirationTtl: 60 * 60 * 24 * 45 });
       }
@@ -447,7 +449,7 @@ async function sendNewRequestEmails(env, b, approveUrl) {
   for (const [adminEmail, items] of grouped.entries()) {
     const copy = { ...b, items };
     try {
-      await sendEmail(env, adminEmail, "New tablecloth request - " + b.id, adminRequestHtml(copy, approveUrl));
+      await sendEmail(env, adminEmail, "New tablecloth request - " + b.id, adminRequestHtml(copy, approveUrl), b.email);
     } catch (e) {
       errors.push(adminEmail + ": " + errorMessage(e));
       await queueEmailRetry(
@@ -456,7 +458,8 @@ async function sendNewRequestEmails(env, b, approveUrl) {
         adminEmail,
         "New tablecloth request - " + b.id,
         adminRequestHtml(copy, approveUrl),
-        errorMessage(e)
+        errorMessage(e),
+        b.email
       );
       console.error("admin request email failed", adminEmail, e);
     }
@@ -480,7 +483,7 @@ async function saveEmailRetryQueue(env, queue) {
   await env.SETTINGS.put(EMAIL_RETRY_QUEUE_KEY, JSON.stringify(queue.slice(-100)));
 }
 
-async function queueEmailRetry(env, key, to, subject, html, reason) {
+async function queueEmailRetry(env, key, to, subject, html, reason, replyTo) {
   const queue = await getEmailRetryQueue(env);
   const now = new Date().toISOString();
   const existing = queue.find(item => item.key === key);
@@ -488,6 +491,7 @@ async function queueEmailRetry(env, key, to, subject, html, reason) {
     existing.to = to;
     existing.subject = subject;
     existing.html = html;
+    existing.replyTo = replyTo || null;
     existing.lastError = reason;
     existing.updated = now;
   } else {
@@ -496,6 +500,7 @@ async function queueEmailRetry(env, key, to, subject, html, reason) {
       to,
       subject,
       html,
+      replyTo: replyTo || null,
       attempts: 0,
       created: now,
       updated: now,
@@ -513,7 +518,7 @@ async function retryQueuedEmails(env) {
 
   for (const item of queue) {
     try {
-      await sendEmail(env, item.to, item.subject, item.html);
+      await sendEmail(env, item.to, item.subject, item.html, item.replyTo);
       sent++;
     } catch (e) {
       failed++;
@@ -766,6 +771,11 @@ function passwordKey(email) {
   return "ADMIN_PASSWORD:" + normalizeEmail(email);
 }
 
+function replyToList(replyTo) {
+  const list = Array.isArray(replyTo) ? replyTo : [replyTo];
+  return [...new Set(list.map(x => String(x || "").trim()).filter(Boolean))];
+}
+
 async function sendEmail(env, to, subject, html, replyTo) {
   if (!to) throw new Error("Missing email recipient");
   if (!env.RESEND_API_KEY) throw new Error("Missing RESEND_API_KEY");
@@ -782,7 +792,7 @@ async function sendEmail(env, to, subject, html, replyTo) {
       to: [to],
       subject,
       html,
-      ...(replyTo ? { reply_to: replyTo } : {}),
+      ...(replyToList(replyTo).length ? { reply_to: replyToList(replyTo) } : {}),
     }),
   });
 
