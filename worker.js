@@ -55,7 +55,7 @@ export default {
       if (request.method === "GET" && action === "ping") {
         return json({
           ok: true,
-          version: "2026-12-20-mixed-bookings",
+          version: "2026-12-22-pickup-phone",
           origin: request.headers.get("Origin") || "",
           hasSettings: !!env.SETTINGS,
           hasFromEmail: !!env.FROM_EMAIL,
@@ -1288,8 +1288,10 @@ function adminSectionHtml(b, group, names, mode, events) {
     const title = mode === "reminder" ? addressTitleForEvents(events) : "Pickup / drop-off address";
     const showDonation = mode !== "reminder" || hasMiriContact([group.email]) || (events || []).includes("return");
     body += infoBox("<b>" + esc(title) + "</b><br>" + esc(collectionAddressForEmail(group.email))) +
-      '<p style="font-size:15px;margin:12px 0 0"><b>Please email ' + esc(first) + " to arrange a time for " + esc(label) + ".</b></p>" +
-      contactButtonsHtml([group.email], "Arrange " + label + " time for booking " + b.id, "Email " + first) +
+      (pickupPhoneFor(group.email)
+        ? phoneArrangeHtml(pickupPhoneFor(group.email), label)
+        : '<p style="font-size:15px;margin:12px 0 0"><b>Please email ' + esc(first) + " to arrange a time for " + esc(label) + ".</b></p>" +
+          contactButtonsHtml([group.email], "Arrange " + label + " time for booking " + b.id, "Email " + first)) +
       (showDonation ? suggestedDonationHtml([group.email], b.id, "Email " + first) : "");
   }
 
@@ -1300,7 +1302,30 @@ function adminSectionHtml(b, group, names, mode, events) {
     "</div>";
 }
 
+// Admins who want customers to phone on the day instead of emailing to arrange a time.
+const PICKUP_PHONES = {
+  [MAIN_ADMIN_EMAIL]: { tel: "+447964005471", display: "+44 7964 005471" },
+};
+
+function pickupPhoneFor(email) {
+  return PICKUP_PHONES[normalizeEmail(email)] || null;
+}
+
+function dayActionWords(label) {
+  if (label === "pickup") return "pick up";
+  if (label === "drop-off") return "drop off";
+  return "pick up / drop off";
+}
+
+function phoneArrangeHtml(phone, label) {
+  return '<p style="font-size:15px;margin:12px 0 0"><b>Please contact <a href="tel:' + esc(phone.tel) + '" style="color:#1F4A45">' +
+    esc(phone.display) + "</a> on the day you would like to " + esc(dayActionWords(label)) + ".</b></p>";
+}
+
 function arrangeTimeHtml(contactEmails, bookingId, actionLabel) {
+  const clean = [...new Set((contactEmails || []).map(normalizeEmail).filter(Boolean))];
+  const phone = clean.length === 1 ? pickupPhoneFor(clean[0]) : (!clean.length ? pickupPhoneFor(MAIN_ADMIN_EMAIL) : null);
+  if (phone) return '<div style="margin:18px 0 20px">' + phoneArrangeHtml(phone, actionLabel) + contactButtonsHtml(clean, "Question about booking " + bookingId) + "</div>";
   return '<div style="margin:18px 0 20px">' +
     '<p style="font-size:16px;margin:0 0 8px"><b>Please email to arrange a time for ' + esc(actionLabel) + '.</b></p>' +
     contactButtonsHtml(contactEmails, "Arrange " + actionLabel + " time for booking " + bookingId) +
