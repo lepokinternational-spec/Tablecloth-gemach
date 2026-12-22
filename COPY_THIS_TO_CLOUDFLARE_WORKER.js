@@ -55,7 +55,7 @@ export default {
       if (request.method === "GET" && action === "ping") {
         return json({
           ok: true,
-          version: "2026-12-22-pickup-phone",
+          version: "2026-12-22-pickup-whatsapp",
           origin: request.headers.get("Origin") || "",
           hasSettings: !!env.SETTINGS,
           hasFromEmail: !!env.FROM_EMAIL,
@@ -1304,7 +1304,7 @@ function adminSectionHtml(b, group, names, mode, events) {
 
 // Admins who want customers to phone on the day instead of emailing to arrange a time.
 const PICKUP_PHONES = {
-  [MAIN_ADMIN_EMAIL]: { tel: "+447964005471", display: "+44 7964 005471" },
+  [MAIN_ADMIN_EMAIL]: { wa: "447964005471", display: "+44 7964 005471" },
 };
 
 function pickupPhoneFor(email) {
@@ -1318,7 +1318,7 @@ function dayActionWords(label) {
 }
 
 function phoneArrangeHtml(phone, label) {
-  return '<p style="font-size:15px;margin:12px 0 0"><b>Please contact <a href="tel:' + esc(phone.tel) + '" style="color:#1F4A45">' +
+  return '<p style="font-size:15px;margin:12px 0 0"><b>Please message or WhatsApp <a href="https://wa.me/' + esc(phone.wa) + '" style="color:#1F4A45">' +
     esc(phone.display) + "</a> on the day you would like to " + esc(dayActionWords(label)) + ".</b></p>";
 }
 
