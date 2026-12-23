@@ -183,7 +183,7 @@
   .cal-head .lbls{text-align:center;line-height:1.15}
   .cal-head .lbls h3{font-size:1.18rem}
   .cal-head .lbls .he{font-size:1rem;color:var(--gold);margin-top:1px}
-  .cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:5px;margin-top:8px}
+  .cal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px;margin-top:8px}
   .cal-grid .dow{text-align:center;font-size:.64rem;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-soft);font-weight:700;padding-bottom:2px}
   .day{aspect-ratio:1;border:1px solid var(--line);border-radius:9px;background:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;position:relative;cursor:pointer;transition:.12s;padding:2px}
   .day:hover:not(.empty):not(.past){border-color:var(--teal);transform:scale(1.05)}
@@ -202,7 +202,9 @@
   .day.yt{background:#FBF3DE} .day.yt.sel{background:var(--teal)}
   .lvl-hi{background:var(--ok)} .lvl-mid{background:var(--warn)} .lvl-lo{background:var(--bad)} .lvl-none{background:var(--line)}
   /* large admin calendar */
-  .cal-grid.big{gap:8px}
+  .cal-grid.big{gap:8px;min-width:0;width:100%}
+  .cal-grid.big .day,.cal-grid.big .day .topline,.cal-grid.big .day .bkbadges,.bkbadge{min-width:0;max-width:100%}
+  .cal-grid.big .day{overflow:hidden}
   .cal-grid.big .dow{font-size:.75rem;padding-bottom:6px}
   .cal-grid.big .day{aspect-ratio:auto;min-height:96px;justify-content:flex-start;align-items:stretch;padding:7px 8px;border-radius:11px}
   .cal-grid.big .day .g{font-size:1.1rem}
